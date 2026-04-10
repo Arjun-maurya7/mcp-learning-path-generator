@@ -1,7 +1,12 @@
 import streamlit as st
 from utils import run_agent_sync
+import os
+from dotenv import load_dotenv
 
-st.set_page_config(page_title="MCP POC", page_icon="🤖", layout="wide")
+# Load environment variables
+load_dotenv()
+
+st.set_page_config(page_title="MCP Learning Path Generator", page_icon="🤖", layout="wide")
 
 st.title("Model Context Protocol(MCP) - Learning Path Generator")
 
@@ -15,42 +20,53 @@ if 'last_section' not in st.session_state:
 if 'is_generating' not in st.session_state:
     st.session_state.is_generating = False
 
-# Sidebar for API and URL configuration
+# Sidebar for configuration
 st.sidebar.header("Configuration")
 
-# API Key input
-google_api_key = st.sidebar.text_input("Google API Key", type="password")
+# Check if API keys are configured
+groq_api_key = os.getenv("GROQ_API_KEY", "")
+mcp_server_url = os.getenv("MCP_SERVER_URL", "http://localhost:8000/mcp")
 
-# Pipedream URLs
-st.sidebar.subheader("Pipedream URLs")
-youtube_pipedream_url = st.sidebar.text_input("YouTube URL (Required)", 
-    placeholder="Enter your Pipedream YouTube URL")
+# Show configuration status
+st.sidebar.subheader("Status")
+if groq_api_key:
+    st.sidebar.success("✅ Groq API Key configured")
+else:
+    st.sidebar.error("❌ Groq API Key not found in .env")
+
+st.sidebar.info(f"🔗 MCP Server: {mcp_server_url}")
 
 # Secondary tool selection
 secondary_tool = st.sidebar.radio(
-    "Select Secondary Tool:",
-    ["Drive", "Notion"]
+    "Select Document Tool:",
+    ["Drive", "Notion"],
+    help="Choose where to save the learning path document"
 )
 
-# Secondary tool URL input
+# Show tool-specific status
 if secondary_tool == "Drive":
-    drive_pipedream_url = st.sidebar.text_input("Drive URL", 
-        placeholder="Enter your Pipedream Drive URL")
-    notion_pipedream_url = None
+    client_secrets_path = os.getenv("YOUTUBE_CLIENT_SECRETS_PATH", "client_secrets.json")
+    if os.path.exists(client_secrets_path):
+        st.sidebar.success("✅ Google Drive OAuth configured")
+    else:
+        st.sidebar.warning(f"⚠️ Client secrets not found: {client_secrets_path}")
 else:
-    notion_pipedream_url = st.sidebar.text_input("Notion URL", 
-        placeholder="Enter your Pipedream Notion URL")
-    drive_pipedream_url = None
+    notion_key = os.getenv("NOTION_API_KEY", "")
+    if notion_key:
+        st.sidebar.success("✅ Notion API key configured")
+    else:
+        st.sidebar.warning("⚠️ NOTION_API_KEY not found in .env")
 
-# Quick guide before goal input
-st.info("""
-**Quick Guide:**
-1. Enter your Google API key and YouTube URL (required)
-2. Select and configure your secondary tool (Drive or Notion)
-3. Enter a clear learning goal, for example:
-    - "I want to learn python basics in 3 days"
-    - "I want to learn data science basics in 10 days"
-""")
+# Quick guide
+with st.expander("📖 View Quick Guide"):
+    st.info("""
+    1. Configure your API keys in the `.env` file
+    2. Start the MCP tool server: `uvicorn mcp_server.main:app --port 8000`
+    3. Select your preferred document tool (Drive or Notion)
+    4. Enter a clear learning goal, for example:
+        - "I want to learn python basics in 3 days"
+        - "I want to learn data science basics in 10 days"
+    """)
 
 # Main content area
 st.header("Enter Your Goal")
@@ -66,15 +82,24 @@ def update_progress(message: str):
     st.session_state.current_step = message
     
     # Determine section and update progress
-    if "Setting up agent with tools" in message:
+    if "Connecting to MCP" in message:
         section = "Setup"
         st.session_state.progress = 0.1
-    elif "Added Google Drive integration" in message or "Added Notion integration" in message:
-        section = "Integration"
+    elif "Initializing MCP client" in message:
+        section = "Setup"
+        st.session_state.progress = 0.15
+    elif "Discovering available tools" in message:
+        section = "Discovery"
         st.session_state.progress = 0.2
+    elif "Found" in message and "tools" in message:
+        section = "Discovery"
+        st.session_state.progress = 0.25
     elif "Creating AI agent" in message:
         section = "Setup"
         st.session_state.progress = 0.3
+    elif "Setup complete" in message:
+        section = "Setup"
+        st.session_state.progress = 0.4
     elif "Generating your learning path" in message:
         section = "Generation"
         st.session_state.progress = 0.5
@@ -92,25 +117,19 @@ def update_progress(message: str):
     
     # Update progress container with current status
     with progress_container:
-        # Show section header if it changed
         if section != st.session_state.last_section and section != "Complete":
             st.write(f"**{section}**")
         
-        # Show message with tick for completed steps
         if message == "Learning path generation complete!":
             st.success("All steps completed! 🎉")
         else:
-            prefix = "✓" if st.session_state.progress >= 0.5 else "→"
+            prefix = "→"
             st.write(f"{prefix} {message}")
 
 # Generate Learning Path button
 if st.button("Generate Learning Path", type="primary", disabled=st.session_state.is_generating):
-    if not google_api_key:
-        st.error("Please enter your Google API key in the sidebar.")
-    elif not youtube_pipedream_url:
-        st.error("YouTube URL is required. Please enter your Pipedream YouTube URL in the sidebar.")
-    elif (secondary_tool == "Drive" and not drive_pipedream_url) or (secondary_tool == "Notion" and not notion_pipedream_url):
-        st.error(f"Please enter your Pipedream {secondary_tool} URL in the sidebar.")
+    if not groq_api_key:
+        st.error("Groq API key not configured. Please add GROQ_API_KEY to your .env file.")
     elif not user_goal:
         st.warning("Please enter your learning goal.")
     else:
@@ -123,26 +142,55 @@ if st.button("Generate Learning Path", type="primary", disabled=st.session_state
             st.session_state.progress = 0
             st.session_state.last_section = ""
             
+            # Clear previous results from UI
+            progress_container.empty()
+            
             result = run_agent_sync(
-                google_api_key=google_api_key,
-                youtube_pipedream_url=youtube_pipedream_url,
-                drive_pipedream_url=drive_pipedream_url,
-                notion_pipedream_url=notion_pipedream_url,
                 user_goal=user_goal,
+                secondary_tool=secondary_tool,
                 progress_callback=update_progress
             )
             
             # Display results
-            st.header("Your Learning Path")
-            # print(result)
             if result and "messages" in result:
+                # Find the last AI response
+                final_response = ""
+                reasoning_steps = []
+                
+                # First pass: find final response and collect reasoning
                 for msg in result["messages"]:
-                    st.markdown(f"📚 {msg.content}")
-
+                    content = msg.content
+                    if not content or not isinstance(content, str):
+                        continue
+                    
+                    # Skip the initial prompt (it's too long/technical)
+                    if "You are a day-wise learning path generator" in content:
+                        continue
+                        
+                    if "Here is your" in content or "document link" in content:
+                        final_response = content
+                    else:
+                        # Clean up text: remove anything that looks like tool call JSON or technical logs
+                        if not content.strip().startswith("[{") and not content.strip().startswith("{"):
+                            reasoning_steps.append(content)
+                
+                # Fallback to last message if search fails
+                if not final_response:
+                    final_response = result["messages"][-1].content
+                
+                # Display reasoning in an expander
+                if reasoning_steps:
+                    with st.expander("🤔 View Thinking Process"):
+                        for step in reasoning_steps:
+                            # Trim very long reasoning if it repeats the prompt
+                            st.write(step)
+                
+                st.success("### 🎉 Success! Your Learning Path is Ready")
+                st.markdown(final_response)
             else:
                 st.error("No results were generated. Please try again.")
                 st.session_state.is_generating = False
         except Exception as e:
             st.error(f"An error occurred: {str(e)}")
-            st.error("Please check your API keys and URLs, and try again.")
+            st.error("Please check that the MCP server is running and your API keys are configured correctly.")
             st.session_state.is_generating = False
